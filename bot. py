@@ -1,1 +1,124 @@
 
+import os
+import asyncio
+import tempfile
+import shutil
+from pathlib import Path
+from urllib.parse import urlparse
+
+import yt_dlp
+from telegram import Update
+from telegram.ext import (
+    Application,
+    CommandHandler,
+    MessageHandler,
+    ContextTypes,
+    filters,
+)
+
+TOKEN = os.getenv("BOT_TOKEN")
+
+SITES = ("instagram.com", "tiktok.com")
+MAX_SIZE = 49 * 1024 * 1024
+
+
+def check_url(url):
+    try:
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+        return (
+            parsed.scheme in ("http", "https")
+            and any(
+                host == site or host.endswith("." + site)
+                for site in SITES
+            )
+        )
+    except Exception:
+        return False
+
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        "Salom! 🎬\n\n"
+        "Men TikTok va Instagram video yuklovchi botman.\n"
+        "Video havolasini yuboring!"
+    )
+
+
+def download_video(url, folder):
+    options = {
+        "format": "best[ext=mp4][height<=720]/best[height<=720]/best",
+        "outtmpl": str(Path(folder) / "video.%(ext)s"),
+        "noplaylist": True,
+        "max_filesize": MAX_SIZE,
+        "quiet": True,
+        "retries": 3,
+    }
+
+    with yt_dlp.YoutubeDL(options) as ydl:
+        ydl.download([url])
+
+    files = list(Path(folder).glob("video.*"))
+
+    if not files:
+        raise Exception("Video topilmadi")
+
+    path = files[0]
+
+    if path.stat().st_size > MAX_SIZE:
+        raise Exception("Video 49 MB dan katta")
+
+    return path
+
+
+async def handle_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    url = update.message.text.strip()
+
+    if not check_url(url):
+        await update.message.reply_text(
+            "❌ Faqat TikTok yoki Instagram havolasini yuboring."
+        )
+        return
+
+    msg = await update.message.reply_text("⏳ Video yuklanmoqda...")
+    folder = tempfile.mkdtemp(prefix="video_bot_")
+
+    try:
+        path = await asyncio.to_thread(download_video, url, folder)
+
+        with open(path, "rb") as video:
+            await update.message.reply_video(
+                video=video,
+                caption="✅ Video tayyor!"
+            )
+
+        await msg.delete()
+
+    except Exception as error:
+        print("XATOLIK:", repr(error))
+        await msg.edit_text(
+            "❌ Video yuklanmadi. Boshqa havolani sinab ko‘ring."
+        )
+
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def main():
+    if not TOKEN:
+        raise RuntimeError("BOT_TOKEN sozlanmagan!")
+
+    app = Application.builder().token(TOKEN).build()
+
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(
+        MessageHandler(filters.TEXT & ~filters.COMMAND, handle_video)
+    )
+
+    print("BULUTLI VIDEO BOT ISHLAYAPTI!")
+    app.run_polling(drop_pending_updates=True)
+
+
+if __name__ == "__main__":
+    main()
+
